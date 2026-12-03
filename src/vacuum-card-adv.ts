@@ -113,6 +113,16 @@ export class VacuumCardAdv extends LitElement {
   disconnectedCallback(): void {
     if (this._freshnessTimer !== undefined) clearInterval(this._freshnessTimer);
     this._freshnessTimer = undefined;
+    // Best effort: if the card is navigated away from or the dashboard
+    // closed mid-drive, tell the robot to leave remote-drive mode rather
+    // than leaving it stuck there with nothing left to send `exit`. Fire
+    // and forget — there's no UI left by the time this could resolve or
+    // fail, and the card itself is about to be torn down either way.
+    if (this._remoteDriving && this.hass && this._config?.vacuum) {
+      this.hass
+        .callService("tapo_rv30", "remote_drive", { entity_id: this._config.vacuum, command: "exit" })
+        .catch(() => undefined);
+    }
     super.disconnectedCallback();
   }
 
@@ -205,6 +215,23 @@ export class VacuumCardAdv extends LitElement {
         this._discovered = discoverEntities(this.hass, this._config.vacuum, brand);
         this._lastDiscoveredFor = discoveryKey;
         this._lastDiscoveredEntityIds = discoveryEntityIds;
+        // A stale "driving" flag from a previous vacuum/brand would
+        // otherwise linger onto this one, which never asked to enter
+        // remote-drive mode.
+        this._remoteDriving = false;
+      }
+
+      // _remoteDriving is local UI state (set on a successful enter/exit
+      // call) with nothing else to reconcile it against the entity: a page
+      // reload, a second dashboard tab, or the robot leaving remote mode on
+      // its own (timeout, docked, error) never update it. The one signal we
+      // do get for free is the gate this section already renders behind —
+      // once the entity stops reporting remote_control support, drop the
+      // flag too, so the drive pad doesn't come back stale if support
+      // returns later, and so disconnectedCallback below doesn't send a
+      // pointless `exit` for a robot that already left the mode on its own.
+      if (this._remoteDriving && this.hass.states[this._config.vacuum]?.attributes["remote_control"] !== true) {
+        this._remoteDriving = false;
       }
 
       // Same idea for Dreame's room-chip selection: a stale segment id
@@ -452,7 +479,7 @@ export class VacuumCardAdv extends LitElement {
     };
     return html`
       <div class="section remote-drive">
-        <div class="section-title">Remote drive</div>
+        <div class="section-title">Remote drive${this._remoteDriving ? html`<span class="remote-driving-badge">Driving</span>` : nothing}</div>
         ${!this._remoteDriving
           ? html`<button class="pill" @click=${() => send("enter")}>
               <ha-icon icon="mdi:steering"></ha-icon><span>Take control</span>
@@ -1291,6 +1318,7 @@ export class VacuumCardAdv extends LitElement {
     .map-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
     .remote-drive { display: flex; flex-wrap: wrap; gap: 6px; }
     .section-title { width: 100%; font-size: 0.82em; color: var(--secondary-text-color); }
+    .remote-driving-badge { margin-left: 6px; color: var(--vc-accent); }
     .drive-pad { display: grid; grid-template: repeat(3, 38px) / repeat(3, 1fr); gap: 4px; width: 100%; }
     .drive-pad .pill { min-width: 0; padding: 4px; }
     .drive-up { grid-area: 1 / 2; }

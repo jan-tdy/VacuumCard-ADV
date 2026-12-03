@@ -220,7 +220,10 @@ live map. The card converts the displayed map pixel back to the vacuum's
 millimetre coordinate frame and calls tapo_rv30.go_to. Remote drive appears
 only when the robot reports remote_control; **Take control** enters the
 robot's drive mode, directional buttons send one-step commands, **Stop**
-halts movement, and **Release control** exits the mode.
+halts movement, and **Release control** exits the mode. A "Driving" badge
+appears next to the section title while drive mode is active, and leaving
+the card (navigating away, closing the dashboard) sends a best-effort exit
+so the robot isn't left stuck in remote-control mode.
 
 If the integration exposes its **Last Clean Map** image entity, **Last clean**
 switches from the live camera image to the most recent completed run. Hover a
