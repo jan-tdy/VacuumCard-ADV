@@ -219,6 +219,10 @@ export function discoverDreameRooms(hass: HomeAssistant, vacuumEntityId: string)
   const rooms = attrs?.["rooms"] as Record<string, DreameRoom[]> | undefined;
   if (!rooms || typeof rooms !== "object") return [];
   const selectedMap = attrs?.["selected_map"] as string | undefined;
-  if (selectedMap && rooms[selectedMap]) return rooms[selectedMap];
+  if (selectedMap) {
+    return Object.prototype.hasOwnProperty.call(rooms, selectedMap)
+      ? rooms[selectedMap] ?? []
+      : [];
+  }
   return Object.values(rooms)[0] ?? [];
 }
