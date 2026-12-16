@@ -620,7 +620,7 @@ export class VacuumCardAdv extends LitElement {
       <div class="section map-section">
         ${canShowLastClean || vacuum?.attributes["goto_point"] === true
           ? html`<div class="map-tools">
-              ${canShowLastClean ? html`<button class="pill small" @click=${() => { this._showLastCleanMap = !this._showLastCleanMap; }}>
+              ${canShowLastClean ? html`<button class="pill small" @click=${() => { this._showLastCleanMap = !this._showLastCleanMap; this._mapMode = "rooms"; }}>
                 <ha-icon icon=${this._showLastCleanMap ? "mdi:map-clock" : "mdi:history"}></ha-icon>
                 <span>${this._showLastCleanMap ? "Live map" : "Last clean"}</span>
               </button>` : nothing}
@@ -879,7 +879,7 @@ export class VacuumCardAdv extends LitElement {
   }
 
   private _onMapClick(evt: MouseEvent, mapGeometry?: TapoMapGeometry): void {
-    if (this._mapMode === "goto") {
+    if (this._mapMode === "goto" && !this._showLastCleanMap) {
       if (!mapGeometry || !this._mapImg) return;
       const point = displayToNatural(evt.clientX, evt.clientY, this._mapImg, this._mapRotation);
       const [, gridH] = mapGeometry.grid_size;
