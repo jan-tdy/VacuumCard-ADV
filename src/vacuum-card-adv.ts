@@ -1163,8 +1163,25 @@ export class VacuumCardAdv extends LitElement {
     // Deduplicated (a hand-written maintenance_sensors list can repeat an
     // id) and rendered as-is — this list is the single owner of lifetime/
     // wear stats since v3.0.2, see _renderSensors().
-    const ids = [...new Set(this._config.maintenance_sensors ?? this._discovered.maintenanceSensors)];
-    if (!ids || ids.length === 0) return nothing;
+    const ids = [...new Set(this._config.maintenance_sensors ?? this._discovered.maintenanceSensors)].filter(
+      (id) => !!this.hass.states[id]
+    );
+    if (ids.length === 0) return nothing;
+
+    // v3.2: Tapo-app style grouping — consumable wear as ring tiles,
+    // device settings with inline controls, everything else as plain stats.
+    const consumables: string[] = [];
+    const settings: string[] = [];
+    const stats: string[] = [];
+    for (const id of ids) {
+      const domain = id.split(".")[0];
+      if (domain === "sensor") {
+        (this._isConsumable(id) ? consumables : stats).push(id);
+      } else {
+        settings.push(id);
+      }
+    }
+
     return html`
       <div class="section">
         <button class="maintenance-toggle" @click=${() => (this._maintenanceOpen = !this._maintenanceOpen)}>
@@ -1173,10 +1190,208 @@ export class VacuumCardAdv extends LitElement {
           <ha-icon icon=${this._maintenanceOpen ? "mdi:chevron-up" : "mdi:chevron-down"}></ha-icon>
         </button>
         ${this._maintenanceOpen
-          ? html`<div class="sensors">${ids.map((id) => this._renderSensorRow(id))}</div>`
+          ? html`<div class="mt">
+              ${consumables.length
+                ? html`<div class="mt-group-title">Consumables</div>
+                    <div class="mt-tiles">${consumables.map((id) => this._renderConsumableTile(id))}</div>`
+                : nothing}
+              ${settings.length
+                ? html`<div class="mt-group-title">Settings</div>
+                    <div class="mt-list">${settings.map((id) => this._renderSettingRow(id))}</div>`
+                : nothing}
+              ${stats.length
+                ? html`<div class="mt-group-title">Statistics</div>
+                    <div class="mt-list">${stats.map((id) => this._renderStatRow(id))}</div>`
+                : nothing}
+            </div>`
           : nothing}
       </div>
     `;
+  }
+
+  /** Brush / filter / mop-pad style wear counters. Lifetime totals, clean
+   *  time and carpet settings are statistics, not consumables. */
+  private _isConsumable(id: string): boolean {
+    const s = this.hass.states[id];
+    const name = ((s?.attributes["friendly_name"] as string) ?? id).toLowerCase();
+    if (name.includes("total") || name.includes("clean time") || name.includes("area cleaned") || name.includes("carpet"))
+      return false;
+    return /brush|filter|mop|pad|cloth|dust|bag|consumable|sensor/.test(name);
+  }
+
+  /** 0–100 "life left" for a consumable, or undefined when it can't be
+   *  derived (hour counters without a known lifetime). */
+  private _consumableLeft(id: string): number | undefined {
+    const s = this.hass.states[id];
+    if (!s) return undefined;
+    const v = Number(s.state);
+    if (s.state.trim() === "" || !Number.isFinite(v)) return undefined;
+    const name = ((s.attributes["friendly_name"] as string) ?? id).toLowerCase();
+    const unit = (s.attributes["unit_of_measurement"] as string) ?? "";
+    if (unit === "%") return Math.max(0, Math.min(100, name.includes("used") ? 100 - v : v));
+    // Hour/minute counters: only when the entity itself exposes a lifetime.
+    for (const key of ["total", "lifetime", "max", "limit", "total_hours", "life_total"]) {
+      const total = Number(s.attributes[key]);
+      if (Number.isFinite(total) && total > 0) {
+        const left = name.includes("used") ? total - v : v;
+        return Math.max(0, Math.min(100, (left / total) * 100));
+      }
+    }
+    return undefined;
+  }
+
+  private _renderConsumableTile(id: string): TemplateResult {
+    const s = this.hass.states[id];
+    const title = this._shortTitle((s.attributes["friendly_name"] as string) ?? id)
+      .replace(/\s+(remaining|used|life|left)$/i, "");
+    const unit = (s.attributes["unit_of_measurement"] as string) ?? "";
+    const unavailable = s.state === "unavailable" || s.state === "unknown";
+    const left = this._consumableLeft(id);
+    const overdue = !!s.attributes["overdue"];
+    const color = overdue || (left !== undefined && left <= 10)
+      ? "var(--error-color, #db4437)"
+      : left !== undefined && left <= 25
+        ? "var(--warning-color, #ffa600)"
+        : "var(--success-color, #43a047)";
+    const R = 21;
+    const C = 2 * Math.PI * R;
+    const valueText = unavailable ? "–" : left !== undefined && unit === "%" ? `${Math.round(left)}%` : `${s.state}${unit ? ` ${unit}` : ""}`;
+    const sub = /used/i.test((s.attributes["friendly_name"] as string) ?? "") ? "used" : "left";
+    return html`
+      <div class="mt-tile ${overdue ? "overdue" : ""}" @click=${() => this._fireMoreInfo(id)}>
+        <div class="mt-ring" style="--ring-color:${left === undefined ? "var(--secondary-text-color)" : color}">
+          <svg viewBox="0 0 50 50" aria-hidden="true">
+            <circle class="mt-ring-track" cx="25" cy="25" r=${R}></circle>
+            ${left !== undefined && !unavailable
+              ? svg`<circle class="mt-ring-arc" cx="25" cy="25" r=${R}
+                  stroke-dasharray="${(C * left) / 100} ${C}" transform="rotate(-90 25 25)"></circle>`
+              : nothing}
+          </svg>
+          <ha-icon icon=${(s.attributes["icon"] as string) ?? "mdi:wrench-clock"}></ha-icon>
+        </div>
+        <div class="mt-tile-value">${valueText}</div>
+        <div class="mt-tile-title">${title}</div>
+        <div class="mt-tile-sub">${unavailable ? s.state : sub}</div>
+      </div>
+    `;
+  }
+
+  private _settingIcon(id: string, fallback: string): string {
+    return (this.hass.states[id]?.attributes["icon"] as string) ?? fallback;
+  }
+
+  /** One Tapo-app style settings row: icon chip, name + state, and — where
+   *  the domain has one — the control inline, so no more-info dialog is
+   *  needed for the common toggles/sliders/dropdowns. */
+  private _renderSettingRow(id: string): TemplateResult {
+    const s = this.hass.states[id];
+    const domain = id.split(".")[0];
+    const title = this._shortTitle((s.attributes["friendly_name"] as string) ?? id);
+    const unavailable = s.state === "unavailable" || s.state === "unknown";
+    const unit = (s.attributes["unit_of_measurement"] as string) ?? "";
+    const chip = (icon: string, on: boolean) =>
+      html`<span class="mt-chip ${on ? "on" : ""}"><ha-icon icon=${icon}></ha-icon></span>`;
+
+    if (domain === "switch" || domain === "input_boolean") {
+      const on = s.state === "on";
+      return html`
+        <div class="mt-row">
+          ${chip(this._settingIcon(id, on ? "mdi:toggle-switch" : "mdi:toggle-switch-off"), on)}
+          <div class="mt-text" @click=${() => this._fireMoreInfo(id)}>
+            <div class="mt-title">${title}</div>
+            <div class="mt-sub">${unavailable ? s.state : on ? "On" : "Off"}</div>
+          </div>
+          <ha-switch
+            .checked=${on}
+            ?disabled=${unavailable}
+            @change=${(e: Event) => this._setToggle(id, (e.target as HTMLInputElement).checked)}
+          ></ha-switch>
+        </div>
+      `;
+    }
+
+    if ((domain === "number" || domain === "input_number") && s.attributes["mode"] !== "box" && !unavailable) {
+      const min = Number(s.attributes["min"] ?? 0);
+      const max = Number(s.attributes["max"] ?? 100);
+      const step = Number(s.attributes["step"] ?? 1);
+      return html`
+        <div class="mt-row mt-row-slider">
+          ${chip(this._settingIcon(id, "mdi:tune-variant"), false)}
+          <div class="mt-text mt-slider-text">
+            <div class="mt-title">
+              <span>${title}</span><span class="mt-value">${s.state}${unit}</span>
+            </div>
+            <input
+              class="mt-range"
+              type="range"
+              min=${min}
+              max=${max}
+              step=${step}
+              .value=${s.state}
+              @change=${(e: Event) => this._setNumber(id, Number((e.target as HTMLInputElement).value))}
+            />
+          </div>
+        </div>
+      `;
+    }
+
+    if (domain === "select" || domain === "input_select") {
+      const options = ((s.attributes["options"] as string[]) ?? []).map((o) => ({ value: o, label: o }));
+      return html`
+        <div class="mt-row">
+          ${chip(this._settingIcon(id, "mdi:format-list-bulleted"), false)}
+          <div class="mt-text">
+            <div class="mt-title">${title}</div>
+            <div class="mt-sub">${unavailable ? s.state : ""}</div>
+          </div>
+          <div class="mt-select">
+            ${options.length && !unavailable
+              ? renderSelectField(this.hass, title, s.state, options, (v) => this._selectOption(id, v))
+              : html`<span class="mt-value">${s.state}</span>`}
+          </div>
+        </div>
+      `;
+    }
+
+    // binary_sensor, box-mode numbers, anything else: state on the right,
+    // tap for HA's own more-info dialog.
+    const isBinary = domain === "binary_sensor";
+    const on = s.state === "on";
+    const value = isBinary && !unavailable ? (on ? "On" : "Off") : `${s.state}${unit}`;
+    return html`
+      <div class="mt-row clickable" @click=${() => this._fireMoreInfo(id)}>
+        ${chip(this._settingIcon(id, isBinary ? "mdi:circle-outline" : "mdi:cog-outline"), isBinary && on)}
+        <div class="mt-text"><div class="mt-title">${title}</div></div>
+        <span class="mt-value">${value}</span>
+        <ha-icon class="mt-chev" icon="mdi:chevron-right"></ha-icon>
+      </div>
+    `;
+  }
+
+  private _renderStatRow(id: string): TemplateResult {
+    const s = this.hass.states[id];
+    const title = this._shortTitle((s.attributes["friendly_name"] as string) ?? id);
+    const unit = (s.attributes["unit_of_measurement"] as string) ?? "";
+    return html`
+      <div class="mt-row clickable ${s.attributes["overdue"] ? "overdue" : ""}" @click=${() => this._fireMoreInfo(id)}>
+        <span class="mt-chip"><ha-icon icon=${this._settingIcon(id, "mdi:information-outline")}></ha-icon></span>
+        <div class="mt-text"><div class="mt-title">${title}</div></div>
+        <span class="mt-value">${s.state}${unit}</span>
+      </div>
+    `;
+  }
+
+  private _setToggle(entityId: string, on: boolean): void {
+    this.hass
+      .callService(entityId.split(".")[0], on ? "turn_on" : "turn_off", { entity_id: entityId })
+      .catch((err) => this._notifyServiceError("toggle", err));
+  }
+
+  private _setNumber(entityId: string, value: number): void {
+    if (!Number.isFinite(value)) return;
+    this.hass
+      .callService(entityId.split(".")[0], "set_value", { entity_id: entityId, value })
+      .catch((err) => this._notifyServiceError("set value", err));
   }
 
   private _callVacuumService(service: string): void {
@@ -1558,6 +1773,161 @@ export class VacuumCardAdv extends LitElement {
     }
     .maintenance-toggle ha-icon:last-child {
       margin-left: auto;
+    }
+    /* Maintenance (v3.2): Tapo-app style grouped panels — ring tiles for
+       consumables, rounded settings lists with inline controls. */
+    .mt-group-title {
+      font-size: 0.78em;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--secondary-text-color);
+      padding: 10px 4px 6px;
+    }
+    .mt-tiles {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+      gap: 8px;
+    }
+    .mt-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      padding: 10px 6px;
+      border-radius: 12px;
+      background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
+      cursor: pointer;
+      text-align: center;
+      min-width: 0;
+    }
+    .mt-ring {
+      position: relative;
+      width: 52px;
+      height: 52px;
+      color: var(--ring-color);
+    }
+    .mt-ring svg {
+      width: 100%;
+      height: 100%;
+    }
+    .mt-ring circle {
+      fill: none;
+      stroke-width: 4;
+    }
+    .mt-ring-track {
+      stroke: var(--divider-color, rgba(127, 127, 127, 0.3));
+    }
+    .mt-ring-arc {
+      stroke: var(--ring-color);
+      stroke-linecap: round;
+    }
+    .mt-ring ha-icon {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      --mdc-icon-size: 22px;
+    }
+    .mt-tile-value {
+      font-weight: 600;
+      font-size: 0.95em;
+      color: var(--primary-text-color);
+    }
+    .mt-tile-title {
+      font-size: 0.78em;
+      color: var(--primary-text-color);
+      max-width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mt-tile-sub {
+      font-size: 0.72em;
+      color: var(--secondary-text-color);
+    }
+    .mt-tile.overdue .mt-tile-value {
+      color: var(--error-color, #db4437);
+    }
+    .mt-list {
+      border-radius: 12px;
+      background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
+      overflow: hidden;
+    }
+    .mt-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      min-height: 28px;
+    }
+    .mt-row + .mt-row {
+      border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.2));
+    }
+    .mt-row.clickable {
+      cursor: pointer;
+    }
+    .mt-row.overdue .mt-value {
+      color: var(--error-color, #db4437);
+    }
+    .mt-chip {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--divider-color, rgba(127, 127, 127, 0.2));
+      color: var(--secondary-text-color);
+      --mdc-icon-size: 20px;
+    }
+    .mt-chip.on {
+      background: color-mix(in srgb, var(--vc-accent) 22%, transparent);
+      color: var(--vc-accent);
+    }
+    .mt-text {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .mt-title {
+      font-size: 0.92em;
+      color: var(--primary-text-color);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mt-sub {
+      font-size: 0.78em;
+      color: var(--secondary-text-color);
+    }
+    .mt-value {
+      flex: 0 0 auto;
+      font-size: 0.88em;
+      color: var(--secondary-text-color);
+    }
+    .mt-chev {
+      --mdc-icon-size: 18px;
+      color: var(--secondary-text-color);
+      flex: 0 0 auto;
+    }
+    .mt-select {
+      flex: 0 1 150px;
+      min-width: 110px;
+    }
+    .mt-slider-text {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .mt-range {
+      width: 100%;
+      margin: 0;
+      accent-color: var(--vc-accent);
     }
   `;
 }

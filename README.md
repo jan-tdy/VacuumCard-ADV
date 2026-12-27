@@ -57,6 +57,10 @@ code editor" toggle.
   Hair) — shown only for the actions your specific dock actually has
 - Fan speed and water level selectors
 - Battery
+- Maintenance section (v3.2) in the style of the Tapo app: consumables
+  (brushes, filter, mop pad) as colour-coded ring tiles, device settings
+  (Volume, Child Lock, Area Unit, …) with inline switches / sliders /
+  dropdowns, and the lifetime stats as a plain list
 - Sensors, with a collapsible maintenance section — since v3.0.2 it also
   holds the lifetime stats (Total Cleans, Total Cleaning Time, Total Area
   Cleaned, Clean Time Remaining, …), which no longer duplicate the main
